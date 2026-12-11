@@ -370,11 +370,13 @@ STATIC_CSS = """
 .scroll{overflow-x:auto;margin-bottom:14px;}
 .card{border:2px solid var(--card-border);border-radius:6px;margin-bottom:14px;overflow-x:auto;
   background:var(--card-bg);}
-table.t{border-collapse:collapse;width:100%;font-size:.82rem;color:var(--cell-text) !important;
-  background:var(--card-bg) !important;margin:0 !important;}
+table.t{border-collapse:collapse;width:100%;font-size:.82rem;font-variant-numeric:tabular-nums;
+  color:var(--cell-text) !important;background:var(--card-bg) !important;margin:0 !important;}
+table.t.fixed{table-layout:fixed;}
 table.t th,table.t td{border:1px solid var(--cell-border) !important;padding:5px 7px;
   text-align:center;white-space:nowrap;color:var(--cell-text) !important;
   background-color:var(--cell-bg) !important;}
+table.t.fixed th,table.t.fixed td{overflow:hidden;text-overflow:ellipsis;}
 table.t th{background-color:var(--th-bg) !important;color:var(--th-text) !important;font-weight:700;}
 table.t td.rec{background-color:var(--rec-bg) !important;color:var(--pastel-text) !important;font-weight:700;}
 table.t td.opp{background-color:var(--opp-bg) !important;color:var(--pastel-text) !important;font-weight:600;}
@@ -405,8 +407,11 @@ table.t tr.live td{background-color:var(--live-bg) !important;color:var(--live-t
   font-style:italic;}
 table.t td.left{text-align:left;}
 table.t td.stand{text-align:left;}
-.rk{display:inline-block;min-width:2em;font-weight:800;color:var(--accent-text) !important;}
-.sub{float:right;margin-left:12px;color:var(--muted-text) !important;font-weight:600;}
+.stand-row{display:flex;justify-content:space-between;align-items:center;gap:8px;min-width:0;}
+.stand-left{display:flex;align-items:center;min-width:0;}
+.stand-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.rk{display:inline-block;min-width:2.1em;font-weight:800;color:var(--accent-text) !important;flex-shrink:0;}
+.sub{color:var(--muted-text) !important;font-weight:600;flex-shrink:0;}
 """
 
 CSS = f"<style>{_theme_css()}{STATIC_CSS}</style>"
@@ -416,9 +421,27 @@ def esc(s) -> str:
     return html.escape(str(s))
 
 
-def table_html(header: list, rows: list, extra_class: str = "") -> str:
+def _colgroup_html(col_widths: list[str | None] | None) -> str:
+    if not col_widths:
+        return ""
+    cols = [f'<col style="width:{w};">' if w else "<col>" for w in col_widths]
+    return f'<colgroup>{"".join(cols)}</colgroup>'
+
+
+def table_html(
+    header: list,
+    rows: list,
+    extra_class: str = "",
+    col_widths: list[str | None] | None = None,
+    table_min_width: str | None = None,
+) -> str:
     """rows: list of (row_class, [(cell_class, cell_html), ...]). Built without newlines."""
-    parts = [f'<div class="scroll {extra_class}"><table class="t"><thead><tr>']
+    table_cls = "t fixed" if col_widths else "t"
+    style_attr = f' style="min-width:{table_min_width};"' if table_min_width else ""
+    parts = [
+        f'<div class="scroll {extra_class}"><table class="{table_cls}"{style_attr}>'
+        f"{_colgroup_html(col_widths)}<thead><tr>"
+    ]
     parts += [f"<th>{h}</th>" for h in header]
     parts.append("</tr></thead><tbody>")
     for row_class, cells in rows:
@@ -434,11 +457,12 @@ def money(x) -> str:
 
 
 def signed(x) -> str:
-    return f"{x:+.2f}"
+    val = 0.0 if abs(x) < 0.005 else x
+    return f"{val:+.2f}"
 
 
 def sign_class(x) -> str:
-    return "pos" if x > 0 else "neg" if x < 0 else ""
+    return "pos" if x >= 0.005 else "neg" if x <= -0.005 else ""
 
 
 def render_manager_card(m, managers, overall, h2h) -> str:
@@ -457,7 +481,11 @@ def render_manager_card(m, managers, overall, h2h) -> str:
         else:
             cls = "even"
         bottom.append((cls, fmt_record(rec)))
-    parts = ['<div class="card"><table class="t"><tbody><tr>']
+    col_widths = ["88px"] + [None] * len(others)
+    parts = [
+        f'<div class="card"><table class="t fixed" style="min-width:544px;">'
+        f"{_colgroup_html(col_widths)}<tbody><tr>"
+    ]
     parts += [f'<td class="{c}">{v}</td>' for c, v in top]
     parts.append("</tr><tr>")
     parts += [f'<td class="{c}">{v}</td>' for c, v in bottom]
@@ -475,39 +503,65 @@ def render_same_record_standings(groups) -> str:
             if i < len(entries):
                 e = entries[i]
                 sub = f'<span class="sub">{e["h2h"]}</span>' if e["h2h"] else ""
-                cells.append(("stand", f'<span class="rk">#{e["rank"]}</span>{esc(e["name"])}{sub}'))
+                cells.append(
+                    (
+                        "stand",
+                        '<div class="stand-row">'
+                        f'<span class="stand-left"><span class="rk">#{e["rank"]}</span>'
+                        f'<span class="stand-name">{esc(e["name"])}</span></span>{sub}</div>',
+                    )
+                )
             else:
                 cells.append(("none", "&nbsp;"))
         rows.append(("", cells))
-    return table_html(header, rows)
+    col_widths = [None] * len(groups)
+    min_w = f"{max(680, len(groups) * 145)}px"
+    return table_html(header, rows, col_widths=col_widths, table_min_width=min_w)
 
 
 # ---------------------------------------------------------------------------
 # Tab renderers
 # ---------------------------------------------------------------------------
-def render_h2h_tab(season, subtitle, managers, overall, h2h, groups, through_week, live_mode):
+def render_h2h_tab(
+    season,
+    subtitle,
+    managers,
+    overall,
+    h2h,
+    groups,
+    through_week,
+    live_week,
+    live_mode,
+    completed_through,
+):
     """live_mode: None (no live week in view), "excluded" or "included"."""
     st.markdown(
         f'<div class="banner">HEAD TO HEAD MADNESS TRACKER v{esc(season)}</div>'
         f'<div class="pill-wrap"><span class="pill">{esc(subtitle)}</span></div>',
         unsafe_allow_html=True,
     )
-    if live_mode == "excluded":
+    if live_mode == "excluded" and live_week:
         st.info(
-            f"Week {through_week} is currently in progress — live points are visible in Tab 2, "
+            f"Week {live_week} is currently in progress — live points are visible in Tab 2, "
             "but W/L outcomes are not factored into standings until the week concludes.",
             icon="⏳",
         )
-    elif live_mode == "included":
+        caption_txt = (
+            f"Records through Week {completed_through} (Week {live_week} in progress — excluded)"
+            if completed_through > 0
+            else f"No completed weeks yet (Week {live_week} in progress — excluded)"
+        )
+    elif live_mode == "included" and live_week:
         st.warning(
-            f"Week {through_week} is currently in progress — its live (partial) results are being "
+            f"Week {live_week} is currently in progress — its live (partial) results are being "
             "counted in H2H records and standings and may change before the week ends.",
             icon="⏳",
         )
-    st.caption(
-        f"Records through Week {through_week}"
-        + (" (completed weeks only)" if live_mode == "excluded" else "")
-    )
+        caption_txt = f"Records through Week {through_week} (includes live Week {live_week})"
+    else:
+        caption_txt = f"Records through Week {through_week}"
+
+    st.caption(caption_txt)
     cols = st.columns(2)
     for i, m in enumerate(managers):
         with cols[i % 2]:
@@ -563,6 +617,8 @@ def render_scoring_tab(season, managers, display_games, counted_games, weeks, li
             )
 
     header = ["Week"] + [esc(m) for m in managers] + ["Total"]
+    grid_widths = ["128px"] + [None] * len(managers) + ["104px"]
+    grid_min_w = f"{240 + len(managers) * 92}px"
 
     def grid(data, totals, with_diff):
         rows = []
@@ -582,7 +638,7 @@ def render_scoring_tab(season, managers, display_games, counted_games, weeks, li
             cells += [(sign_class(diff[m]), signed(diff[m])) for m in managers]
             cells.append(("totalcol", signed(sum(diff.values()))))
             rows.append(("diff", cells))
-        return table_html(header, rows)
+        return table_html(header, rows, col_widths=grid_widths, table_min_width=grid_min_w)
 
     st.markdown('<div class="section-title">Points For (PF)</div>', unsafe_allow_html=True)
     st.markdown(grid(pf, pf_tot, True), unsafe_allow_html=True)
@@ -599,7 +655,14 @@ def render_scoring_tab(season, managers, display_games, counted_games, weeks, li
                   (sign_class(diff[m]), signed(diff[m]))])
             for m in managers
         ]
-        st.markdown(table_html(["Manager", "PF", "PA", "PF - PA"], rows), unsafe_allow_html=True)
+        st.markdown(
+            table_html(
+                ["Manager", "PF", "PA", "PF - PA"],
+                rows,
+                col_widths=["31%", "23%", "23%", "23%"],
+            ),
+            unsafe_allow_html=True,
+        )
 
     with c2:
         st.markdown('<div class="section-title">PFR &amp; Average</div>', unsafe_allow_html=True)
@@ -611,7 +674,14 @@ def render_scoring_tab(season, managers, display_games, counted_games, weeks, li
         total_games = sum(gp.values())
         league_avg = sum(pf_tot.values()) / total_games if total_games else 0.0
         rows.append(("avg", [("label", "League Average PPG"), ("", ""), ("", money(league_avg))]))
-        st.markdown(table_html(["Manager", "PFR", "PPG"], rows), unsafe_allow_html=True)
+        st.markdown(
+            table_html(
+                ["Manager", "PFR", "PPG"],
+                rows,
+                col_widths=["46%", "27%", "27%"],
+            ),
+            unsafe_allow_html=True,
+        )
 
     with c3:
         st.markdown('<div class="section-title">PFR Leaderboard</div>', unsafe_allow_html=True)
@@ -620,7 +690,14 @@ def render_scoring_tab(season, managers, display_games, counted_games, weeks, li
             ("", [("rank", f"#{i}"), ("left", esc(m)), ("", money(pf_tot[m]))])
             for i, m in enumerate(ranked, start=1)
         ]
-        st.markdown(table_html(["#", "Manager", "PFR"], rows), unsafe_allow_html=True)
+        st.markdown(
+            table_html(
+                ["#", "Manager", "PFR"],
+                rows,
+                col_widths=["48px", None, "96px"],
+            ),
+            unsafe_allow_html=True,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -729,10 +806,22 @@ def main():
     live_mode = None
     if live_in_view:
         live_mode = "included" if count_live else "excluded"
+    completed_through = max((g["week"] for g in counted), default=0)
 
     tab1, tab2 = st.tabs(["🏈 Head-to-Head Madness", "📊 Points & Weekly Scoring"])
     with tab1:
-        render_h2h_tab(season, subtitle, managers, overall, h2h, groups, through_week, live_mode)
+        render_h2h_tab(
+            season,
+            subtitle,
+            managers,
+            overall,
+            h2h,
+            groups,
+            through_week,
+            live_week if live_in_view else None,
+            live_mode,
+            completed_through,
+        )
     with tab2:
         render_scoring_tab(
             season,
